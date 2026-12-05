@@ -202,6 +202,22 @@ The plugin provides props for extra customization. Every time you change the pro
 
    With `neverForLocation` flag active, you no longer need to ask for `ACCESS_FINE_LOCATION` in your app
 
+## Shared device sessions
+
+Apps with several screens talking to one band can use the optional session layer in `src/session/` instead of wiring `BleManager` directly from every page. `BleSessionManager` keeps one shared connection per device (concurrent connects join the same promise), one native notification subscription per `(device, service, characteristic)` triple with fan-out to page listeners, a latest-value snapshot, and a bounded buffer that replays values captured across a reconnect gap. Subscribed characteristics and known services are persisted as a tolerant JSON Lines archive; after the app is killed and reopened, `restore()` reconnects and re-subscribes automatically, and a torn final archive line is skipped instead of being read as a complete record.
+
+See [docs/session-layer.md](./docs/session-layer.md) for the full API, storage adapters (AsyncStorage/MMKV/file/memory) and the failure-to-mechanism mapping. The layer is exported from the package entry:
+
+```js
+import { BleSessionManager, createAsyncStorageLineStorage } from 'react-native-ble-plx'
+
+const session = new BleSessionManager({
+  storage: createAsyncStorageLineStorage(AsyncStorage)
+})
+await session.restore()
+const handle = session.watch(deviceId, serviceUUID, characteristicUUID, (error, event) => {})
+```
+
 ## Troubleshooting
 
 ## Contributions

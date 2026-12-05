@@ -2081,4 +2081,349 @@ declare module 'react-native-ble-plx' {
      */
     write(valueBase64: Base64, transactionId?: string): Promise<Descriptor>
   }
+
+  // Session layer (shared connection, deduplicated subscriptions, durable archive)
+  // *************************************************************************************************
+
+  /**
+   * Connection lifecycle states reported by the session layer.
+   */
+  export type SessionConnectionStateValue =
+    | 'idle'
+    | 'connecting'
+    | 'connected'
+    | 'disconnected'
+    | 'reconnecting'
+    | 'failed'
+
+  export const ConnectionState: {
+    readonly IDLE: 'idle'
+    readonly CONNECTING: 'connecting'
+    readonly CONNECTED: 'connected'
+    readonly DISCONNECTED: 'disconnected'
+    readonly RECONNECTING: 'reconnecting'
+    readonly FAILED: 'failed'
+  }
+
+  export type CharacteristicValueSource = 'notification' | 'read' | 'snapshot' | 'replay'
+
+  export const ValueSource: {
+    readonly NOTIFICATION: 'notification'
+    readonly READ: 'read'
+    readonly SNAPSHOT: 'snapshot'
+    readonly REPLAY: 'replay'
+  }
+
+  export type SessionArchiveRecordTypeValue =
+    | 'meta'
+    | 'service'
+    | 'subscription'
+    | 'unsubscription'
+    | 'state'
+
+  export const ArchiveRecordType: {
+    readonly META: 'meta'
+    readonly SERVICE: 'service'
+    readonly SUBSCRIPTION: 'subscription'
+    readonly UNSUBSCRIPTION: 'unsubscription'
+    readonly STATE: 'state'
+  }
+
+  export const SESSION_ARCHIVE_VERSION: number
+  export const SESSION_ARCHIVE_KEY: string
+  export const DEFAULT_BUFFER_SIZE: number
+
+  export interface ReconnectOptions {
+    enabled?: boolean
+    maxAttempts?: number
+    baseDelayMs?: number
+    maxDelayMs?: number
+    jitterRatio?: number
+  }
+
+  /**
+   * Normalized characteristic value delivered to page listeners.
+   */
+  export interface BleValueEvent {
+    key: string
+    deviceId: DeviceId
+    serviceUUID: UUID
+    characteristicUUID: UUID
+    value: Base64 | null
+    characteristic: Characteristic | null
+    timestamp: number
+    seq: number
+    source: CharacteristicValueSource
+  }
+
+  export type SessionValueListener = (error: BleError | null, event: BleValueEvent | null) => void
+
+  /**
+   * State event emitted by {@link BleSessionManager.onStateChange}.
+   */
+  export interface SessionStateEvent {
+    type: string
+    source?: string
+    deviceId?: DeviceId
+    state?: SessionConnectionStateValue
+    previousState?: SessionConnectionStateValue
+    error?: BleError | Error | null
+    intentional?: boolean
+    attempt?: number
+    at?: number
+    reason?: string
+    replayed?: number
+    armed?: { fulfilled: number; rejected: number; errors: Array<Error> }
+    read?: { fulfilled: number; rejected: number }
+    devices?: Array<{ deviceId: DeviceId; ok: boolean; error?: string }>
+    discardedLines?: number
+    checksumFailures?: number
+    legacyImported?: boolean
+  }
+
+  /**
+   * Handle returned by {@link BleSessionManager.watch}. Removing it detaches
+   * only this page listener; the durable subscription is managed separately
+   * by {@link BleSessionManager.unsubscribe}.
+   */
+  export interface SessionWatchHandle {
+    key: string
+    remove(): void
+    ready: Promise<unknown>
+  }
+
+  export interface SessionSubscriptionSpec {
+    deviceId: DeviceId
+    serviceUUID: UUID
+    characteristicUUID: UUID
+    subscriptionType?: CharacteristicSubscriptionType | null
+  }
+
+  export interface SessionArchiveSubscriptionRecord extends SessionSubscriptionSpec {
+    type: 'subscription'
+    key: string
+    ts: number | null
+  }
+
+  export interface SessionArchiveServiceRecord {
+    type: 'service'
+    key: string
+    deviceId: DeviceId
+    serviceUUID: UUID
+    ts: number | null
+  }
+
+  export interface SessionArchiveSnapshot {
+    version: number
+    totalLines: number
+    validRecords: number
+    discardedLines: number
+    checksumFailures: number
+    legacyImported: boolean
+    subscriptions: Array<SessionArchiveSubscriptionRecord>
+    services: Array<SessionArchiveServiceRecord>
+    records: Array<Record<string, unknown>>
+  }
+
+  /**
+   * Line-oriented storage backend for {@link SessionArchive}. Implementations
+   * wrap a file or an AsyncStorage-like key/value store.
+   */
+  export interface LineStorage {
+    readLines(): Promise<Array<string>> | Array<string>
+    appendLine(line: string): Promise<void> | void
+    replaceLines?(lines: Array<string>): Promise<void> | void
+  }
+
+  export class MemoryLineStorage implements LineStorage {
+    constructor(lines?: Array<string>)
+    readLines(): Promise<Array<string>>
+    appendLine(line: string): Promise<void>
+    replaceLines(lines: Array<string>): Promise<void>
+  }
+
+  export interface KeyValueStorageLike {
+    getItem(key: string): Promise<string | null | undefined> | string | null | undefined
+    setItem(key: string, value: string): Promise<void> | void
+  }
+
+  export class KeyValueLineStorage implements LineStorage {
+    constructor(keyValueStorage: KeyValueStorageLike, key?: string)
+    readLines(): Promise<Array<string>>
+    appendLine(line: string): Promise<void>
+    replaceLines(lines: Array<string>): Promise<void>
+  }
+
+  export function createAsyncStorageLineStorage(
+    asyncStorage: KeyValueStorageLike,
+    key?: string
+  ): KeyValueLineStorage
+
+  export interface SessionArchiveOptions {
+    storage?: LineStorage
+    now?: () => number
+  }
+
+  /**
+   * Append-only JSON Lines session archive. A corrupted or truncated tail
+   * line is skipped during replay while every complete earlier line survives.
+   */
+  export class SessionArchive {
+    storage: LineStorage
+    seq: number
+    constructor(options?: SessionArchiveOptions)
+    load(): Promise<SessionArchiveSnapshot>
+    append(record: Record<string, unknown>): Promise<Record<string, unknown>>
+    recordService(spec: { deviceId: DeviceId; serviceUUID: UUID }): Promise<Record<string, unknown>>
+    recordSubscription(spec: SessionSubscriptionSpec): Promise<Record<string, unknown>>
+    recordUnsubscription(spec: {
+      deviceId: DeviceId
+      serviceUUID: UUID
+      characteristicUUID: UUID
+    }): Promise<Record<string, unknown>>
+    compact(state?: {
+      subscriptions?: Array<SessionArchiveSubscriptionRecord>
+      services?: Array<SessionArchiveServiceRecord>
+    }): Promise<void>
+  }
+
+  export interface SessionLogger {
+    warn?: (...args: Array<unknown>) => void
+    error?: (...args: Array<unknown>) => void
+    info?: (...args: Array<unknown>) => void
+    debug?: (...args: Array<unknown>) => void
+  }
+
+  export interface ConnectionLayerOptions {
+    bleManager: BleManager
+    logger?: SessionLogger
+    now?: () => number
+    sleep?: (ms: number) => Promise<void>
+    random?: () => number
+    reconnect?: ReconnectOptions
+  }
+
+  /**
+   * Guarantees one shared connection per device id with coalesced connects
+   * and exponential-backoff reconnection.
+   */
+  export class ConnectionLayer {
+    constructor(options: ConnectionLayerOptions)
+    onStateChange(listener: (event: SessionStateEvent) => void): () => void
+    onDeviceState(deviceId: DeviceId, listener: (event: SessionStateEvent) => void): () => void
+    getState(deviceId: DeviceId): SessionConnectionStateValue
+    getDevice(deviceId: DeviceId): Device | null
+    acquire(deviceId: DeviceId, options?: ConnectionOptions | null): Promise<unknown>
+    disconnect(deviceId: DeviceId): Promise<unknown>
+    startReconnect(deviceId: DeviceId): Promise<unknown>
+    destroy(): void
+  }
+
+  export interface SubscriptionLayerOptions {
+    bleManager: BleManager
+    logger?: SessionLogger
+    now?: () => number
+    bufferSize?: number
+  }
+
+  /**
+   * One native monitor per (device, service, characteristic) triple with
+   * fan-out, latest-value snapshots and bounded gap buffering.
+   */
+  export class SubscriptionLayer {
+    constructor(options: SubscriptionLayerOptions)
+    hasKey(key: string): boolean
+    markDesired(spec: SessionSubscriptionSpec): unknown
+    attach(spec: SessionSubscriptionSpec, listener: SessionValueListener, options?: { replayLatest?: boolean }): {
+      key: string
+      id: number
+      remove(): void
+    }
+    armKey(key: string): Promise<void>
+    armDevice(deviceId: DeviceId): Promise<{ fulfilled: number; rejected: number; errors: Array<Error> }>
+    setDeviceOnline(deviceId: DeviceId, online: boolean): void
+    flushDevice(deviceId: DeviceId): Promise<number>
+    flushKey(key: string): number
+    readLatestForDevice(deviceId: DeviceId): Promise<{ fulfilled: number; rejected: number }>
+    getLatest(key: string): BleValueEvent | null
+    getBuffered(key: string): Array<BleValueEvent>
+    keysForDevice(deviceId: DeviceId): Array<string>
+    removeKey(key: string): void
+    destroy(): void
+  }
+
+  export interface BleSessionManagerOptions {
+    bleManager?: BleManager
+    bleManagerOptions?: BleManagerOptions
+    storage?: LineStorage
+    archive?: SessionArchive
+    logger?: SessionLogger
+    now?: () => number
+    sleep?: (ms: number) => Promise<void>
+    random?: () => number
+    reconnect?: ReconnectOptions
+    bufferSize?: number
+    readAfterResume?: boolean
+  }
+
+  /**
+   * Facade for multi-page bracelet applications: one connection per device,
+   * one shared notification subscription per characteristic, durable archive
+   * restore after process restart and gap buffering across reconnections.
+   */
+  export class BleSessionManager {
+    bleManager: BleManager
+    archive: SessionArchive
+    connection: ConnectionLayer
+    subscriptions: SubscriptionLayer
+    constructor(options?: BleSessionManagerOptions)
+    onStateChange(listener: (event: SessionStateEvent) => void): () => void
+    onConnectionState(listener: (event: SessionStateEvent) => void): () => void
+    connectDevice(deviceId: DeviceId, options?: ConnectionOptions | null): Promise<unknown>
+    watch(
+      deviceId: DeviceId,
+      serviceUUID: UUID,
+      characteristicUUID: UUID,
+      listener: SessionValueListener,
+      options?: { subscriptionType?: CharacteristicSubscriptionType | null; replayLatest?: boolean }
+    ): SessionWatchHandle
+    subscribe(
+      deviceId: DeviceId,
+      serviceUUID: UUID,
+      characteristicUUID: UUID,
+      listener: SessionValueListener,
+      options?: { subscriptionType?: CharacteristicSubscriptionType | null; replayLatest?: boolean }
+    ): Promise<SessionWatchHandle>
+    unsubscribe(deviceId: DeviceId, serviceUUID: UUID, characteristicUUID: UUID): Promise<void>
+    restore(): Promise<SessionArchiveSnapshot & {
+      devices: Array<{ deviceId: DeviceId; ok: boolean; error?: string }>
+      restoredSubscriptionKeys: Array<string>
+    }>
+    getLatestValue(
+      deviceId: DeviceId,
+      serviceUUID: UUID,
+      characteristicUUID: UUID
+    ): BleValueEvent | null
+    getBufferedValues(
+      deviceId: DeviceId,
+      serviceUUID: UUID,
+      characteristicUUID: UUID
+    ): Array<BleValueEvent>
+    destroy(options?: { destroyBleManager?: boolean }): Promise<void>
+  }
+
+  export function canonicalUuid(uuid: UUID): UUID
+  export function characteristicKey(
+    deviceId: DeviceId,
+    serviceUUID: UUID,
+    characteristicUUID: UUID
+  ): string
+  export function serviceKey(deviceId: DeviceId, serviceUUID: UUID): string
+  export function parseCharacteristicKey(key: string): {
+    deviceId: DeviceId
+    serviceUUID: UUID
+    characteristicUUID: UUID
+  }
+  export function fnv1a32Hex(input: string): string
+  export function stableStringify(value: unknown): string
 }
